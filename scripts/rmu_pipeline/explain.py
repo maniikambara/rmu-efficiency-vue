@@ -2,16 +2,12 @@
 from __future__ import annotations
 
 import numpy as np
-import xgboost as xgb
 from scipy.stats import spearmanr
 
 
 def contributions(model, X):
     """Kontribusi SHAP per kolom model, nilai dasar, dan prediksi margin (untuk uji aditivitas)."""
-    booster = model.get_booster()
-    dm = xgb.DMatrix(X)
-    c = booster.predict(dm, pred_contribs=True)
-    return c[:, :-1], c[:, -1], booster.predict(dm, output_margin=True)
+    return model.contributions(X)
 
 
 def _factor_matrix(contrib, factors):

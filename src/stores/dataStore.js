@@ -84,7 +84,8 @@ export const useDataStore = defineStore('data', () => {
   const factorByKey = computed(() => Object.fromEntries(factors.value.map((f, i) => [f.key, { ...f, col: i }])))
   const verdict = computed(() => raw.value?.model?.verdict ?? { grade: 'tidak_valid', label: '-', text: '' })
   const reliable = computed(() => ['cukup', 'baik'].includes(verdict.value.grade))
-  const cvXgb = computed(() => raw.value?.model?.cv?.table?.find((t) => t.key === 'xgboost') ?? null)
+  const cvMain = computed(() => raw.value?.model?.cv?.table?.find((t) => t.selected) ?? null)
+  const modelLabel = computed(() => raw.value?.model?.family_label ?? 'Model')
 
-  return { raw, loading, error, selectedId, loadData, select, meta, rmus, index, byId, selected, selectedIndex, ranked, groups, groupMap, shap, factors, factorByKey, verdict, reliable, cvXgb }
+  return { raw, loading, error, selectedId, loadData, select, meta, rmus, index, byId, selected, selectedIndex, ranked, groups, groupMap, shap, factors, factorByKey, verdict, reliable, cvMain, modelLabel }
 })

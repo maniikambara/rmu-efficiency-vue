@@ -3,8 +3,8 @@
     <div class="mb-5">
       <h1 class="section-title text-xl">Model dan Validasi</h1>
       <p class="section-sub">
-        Evaluasi XGBoost dengan validasi silang bersarang ({{ cv.outer_folds }} lipatan luar, {{ cv.inner_folds }} lipatan dalam untuk pencarian hiperparameter),
-        pembanding model sederhana, dan uji permutasi.
+        Evaluasi model {{ store.modelLabel }} dengan validasi silang bersarang yang diulang {{ cv.repeats }} kali ({{ cv.outer_folds }} lipatan luar, {{ cv.inner_folds }} lipatan dalam
+        untuk pencarian hiperparameter), pembanding model lain, dan uji permutasi.
       </p>
     </div>
 
@@ -16,8 +16,12 @@
       </p>
     </div>
 
+    <div v-if="model.advice" class="rounded-xl border border-amber-500/30 bg-amber-50 p-4 mb-5 text-sm text-gray-800">
+      <strong class="font-semibold">Saran model.</strong> {{ model.advice }}
+    </div>
+
     <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-5">
-      <StatCard label="R² validasi silang" :value="nf(xgb.r2, 3)" :sub="`antar lipatan ${nf(xgb.r2_fold_mean, 3)} ± ${nf(xgb.r2_fold_std, 3)}`" />
+      <StatCard label="R² validasi silang" :value="nf(xgb.r2, 3)" :sub="`antar pengulangan ± ${nf(xgb.r2_rep_std, 3)}, antar lipatan ${nf(xgb.r2_fold_mean, 3)} ± ${nf(xgb.r2_fold_std, 3)}`" />
       <StatCard label="RMSE" :value="nf(xgb.rmse, 4)" :sub="`pembanding rata-rata ${nf(base.rmse, 4)}`" />
       <StatCard label="Korelasi peringkat (Spearman)" :value="nf(xgb.spearman, 3)" sub="prediksi lawan skor DEA" />
       <StatCard label="p uji permutasi" :value="perm ? nf(perm.p_value, 3) : '-'" :sub="perm ? `${perm.n_perm} permutasi target` : 'dilewati'" />
@@ -26,13 +30,13 @@
     <div class="grid lg:grid-cols-5 gap-4 mb-4">
       <div class="card lg:col-span-3">
         <h2 class="section-title">Perbandingan Model</h2>
-        <p class="section-sub">Metrik dihitung dari prediksi pada data uji seluruh lipatan luar. R² negatif berarti lebih buruk daripada menebak rata-rata.</p>
+        <p class="section-sub">Rata-rata dari {{ cv.repeats }} pengulangan; metrik tiap pengulangan dihitung dari prediksi data uji seluruh lipatan luar. R² negatif berarti lebih buruk daripada menebak rata-rata.</p>
         <div class="overflow-x-auto mb-3">
           <table class="data-table">
             <thead><tr><th>Model</th><th class="text-right">R²</th><th class="text-right">RMSE</th><th class="text-right">MAE</th><th class="text-right">Spearman</th><th class="text-right">R² antar lipatan</th></tr></thead>
             <tbody>
-              <tr v-for="t in cv.table" :key="t.key" :class="t.key === 'xgboost' ? 'bg-teal-50/50 font-medium' : ''">
-                <td>{{ t.label }}</td>
+              <tr v-for="t in cv.table" :key="t.key" :class="t.selected ? 'bg-teal-50/50 font-medium' : ''">
+                <td>{{ t.label }} <span v-if="t.selected" class="badge-eff ml-1">dipakai</span></td>
                 <td class="text-right tabular-nums">{{ nf(t.r2, 3) }}</td>
                 <td class="text-right tabular-nums">{{ nf(t.rmse, 4) }}</td>
                 <td class="text-right tabular-nums">{{ nf(t.mae, 4) }}</td>
@@ -61,7 +65,7 @@
     <div class="grid lg:grid-cols-2 gap-4 mb-4">
       <div class="card">
         <h2 class="section-title">Prediksi dan Skor Aktual</h2>
-        <p class="section-sub">Prediksi out-of-fold dari XGBoost. Titik yang mengikuti garis putus-putus berarti prediksi akurat.</p>
+        <p class="section-sub">Prediksi out-of-fold dari model {{ store.modelLabel }}, dirata-ratakan antar pengulangan. Titik yang mengikuti garis putus-putus berarti prediksi akurat.</p>
         <apexchart type="line" :options="scatterOptions" :series="scatterSeries" height="320" />
       </div>
       <div class="card">
@@ -74,10 +78,21 @@
     <div class="grid lg:grid-cols-2 gap-4 mb-4">
       <div class="card">
         <h2 class="section-title">Hiperparameter Model Akhir</h2>
-        <p class="section-sub">Dipilih lewat pencarian acak {{ cv.search_iter }} kombinasi dengan validasi silang {{ cv.outer_folds }} lipatan pada seluruh data.</p>
-        <table class="data-table mb-3">
+        <p class="section-sub">
+          {{ model.family === 'blend' ? 'Prediksi gabungan adalah 0,5 kali XGBoost ditambah 0,5 kali Elastic Net.' : '' }}
+          XGBoost dipilih lewat pencarian acak {{ cv.search_iter }} kombinasi dengan validasi silang {{ cv.outer_folds }} lipatan pada seluruh data.
+        </p>
+        <table v-if="model.family !== 'enet'" class="data-table mb-3">
+          <thead><tr><th colspan="2">XGBoost</th></tr></thead>
           <tbody>
             <tr v-for="(v, k) in model.params" :key="k"><td>{{ PARAM_LABEL[k] ?? k }}</td><td class="text-right tabular-nums">{{ nf(v, Number.isInteger(v) ? 0 : 3) }}</td></tr>
+          </tbody>
+        </table>
+        <table v-if="model.enet" class="data-table mb-3">
+          <thead><tr><th colspan="2">Elastic Net (dipilih lewat validasi silang internal)</th></tr></thead>
+          <tbody>
+            <tr><td>Kekuatan regularisasi (alpha)</td><td class="text-right tabular-nums">{{ nf(model.enet.alpha, 4) }}</td></tr>
+            <tr><td>Rasio L1 (l1_ratio)</td><td class="text-right tabular-nums">{{ nf(model.enet.l1_ratio, 2) }}</td></tr>
           </tbody>
         </table>
         <p class="text-xs text-gray-500">
@@ -87,17 +102,17 @@
       </div>
       <div class="card">
         <h2 class="section-title">Hasil per Lipatan</h2>
-        <p class="section-sub">Kinerja XGBoost pada tiap lipatan uji beserta hiperparameter terpilih.</p>
-        <div class="overflow-x-auto">
+        <p class="section-sub">Kinerja model yang dipakai pada tiap lipatan uji beserta hiperparameter XGBoost terpilih.</p>
+        <div class="overflow-auto max-h-80">
           <table class="data-table">
-            <thead><tr><th>Lipatan</th><th class="text-right">Latih</th><th class="text-right">Uji</th><th class="text-right">R²</th><th class="text-right">RMSE</th><th class="text-right">Pohon</th><th class="text-right">Kedalaman</th></tr></thead>
+            <thead><tr><th>Ulangan</th><th>Lipatan</th><th class="text-right">Uji</th><th class="text-right">R²</th><th class="text-right">RMSE</th><th class="text-right">Pohon</th><th class="text-right">Kedalaman</th></tr></thead>
             <tbody>
-              <tr v-for="f in cv.folds" :key="f.fold">
+              <tr v-for="f in cv.folds" :key="`${f.rep}-${f.fold}`">
+                <td>{{ f.rep }}</td>
                 <td>{{ f.fold }}</td>
-                <td class="text-right tabular-nums">{{ f.n_train }}</td>
                 <td class="text-right tabular-nums">{{ f.n_test }}</td>
-                <td class="text-right tabular-nums">{{ nf(f.metrics.xgboost.r2, 3) }}</td>
-                <td class="text-right tabular-nums">{{ nf(f.metrics.xgboost.rmse, 4) }}</td>
+                <td class="text-right tabular-nums">{{ nf(f.metrics[model.family].r2, 3) }}</td>
+                <td class="text-right tabular-nums">{{ nf(f.metrics[model.family].rmse, 4) }}</td>
                 <td class="text-right tabular-nums">{{ f.params.n_estimators }}</td>
                 <td class="text-right tabular-nums">{{ f.params.max_depth }}</td>
               </tr>
@@ -156,7 +171,7 @@ const model = store.raw.model
 const cv = model.cv
 const perm = model.permutation
 const dea = store.raw.dea
-const xgb = store.cvXgb
+const xgb = store.cvMain
 const base = cv.table.find((t) => t.key === 'rata_rata')
 
 const PARAM_LABEL = {
@@ -169,8 +184,8 @@ const cmpSeries = computed(() => [{ name: 'R² validasi silang', data: cv.table.
 const cmpOptions = computed(() => opts(220, {
   chart: { type: 'bar' }, legend: { show: false },
   plotOptions: { bar: { columnWidth: '45%', borderRadius: 3, distributed: true } },
-  colors: cv.table.map((t) => (t.key === 'xgboost' ? COLORS.teal : COLORS.mid)),
-  xaxis: { categories: cv.table.map((t) => t.label) },
+  colors: cv.table.map((t) => (t.selected ? COLORS.teal : COLORS.mid)),
+  xaxis: { categories: cv.table.map((t) => (t.key === 'blend' ? 'Gabungan' : t.label)) },
   yaxis: { title: { text: 'R²' }, labels: { formatter: (v) => nf(v, 2) } },
   annotations: { yaxis: [{ y: 0, borderColor: '#888780', strokeDashArray: 0 }] },
   tooltip: { y: { formatter: (v) => nf(v, 3) } },

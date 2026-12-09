@@ -173,18 +173,24 @@ def _silo_cap(cap_key, year_key):
     return lambda d, c: d[cap_key].where(~(d[year_key] == 0), 0.0)
 
 
-def factor_defs() -> list:
+def factor_defs(labor: str = "share") -> list:
     F = FactorDef
     f = []
     # --- Profil RMU
     f += [F("umur_rmu", "Umur RMU", "profil", "numeric", "tahun", "int", uses=("tahun_berdiri",), build=_age("tahun_berdiri")),
           F("luas_lahan", "Luas lahan RMU", "profil", "numeric", "m\u00b2", "int", uses=("luas_lahan",), build=_raw("luas_lahan"))]
     # --- Kualifikasi tenaga kerja (rasio, agar tidak mengulang total tenaga kerja pada DEA)
-    f += [F("pangsa_terampil", "Pangsa tenaga kerja terampil", "sdm", "numeric", "", "frac", True, "up", 2,
-            ("tk_terampil",), build=_share(["tk_terampil"], ["tk_total"])),
-          F("pangsa_tersertifikasi", "Pangsa tenaga kerja tersertifikasi", "sdm", "numeric", "", "frac", True, "up", 2,
-            ("tk_tersertifikasi",), build=_share(["tk_tersertifikasi"], ["tk_total"])),
-          F("pangsa_bulanan", "Pangsa tenaga kerja dibayar bulanan", "sdm", "numeric", "", "frac", True, "both", 2,
+    if labor == "count":
+        f += [F("jml_terampil", "Jumlah tenaga kerja terampil", "sdm", "numeric", "orang", "int", True, "up", 2,
+                ("tk_terampil",), build=_raw("tk_terampil")),
+              F("jml_tersertifikasi", "Jumlah tenaga kerja tersertifikasi", "sdm", "numeric", "orang", "int", True, "up", 2,
+                ("tk_tersertifikasi",), build=_raw("tk_tersertifikasi"))]
+    else:
+        f += [F("pangsa_terampil", "Pangsa tenaga kerja terampil", "sdm", "numeric", "", "frac", True, "up", 2,
+                ("tk_terampil",), build=_share(["tk_terampil"], ["tk_total"])),
+              F("pangsa_tersertifikasi", "Pangsa tenaga kerja tersertifikasi", "sdm", "numeric", "", "frac", True, "up", 2,
+                ("tk_tersertifikasi",), build=_share(["tk_tersertifikasi"], ["tk_total"]))]
+    f += [F("pangsa_bulanan", "Pangsa tenaga kerja dibayar bulanan", "sdm", "numeric", "", "frac", True, "both", 2,
             ("tk_bulanan", "tk_borongan"), build=_share(["tk_bulanan"], ["tk_bulanan", "tk_borongan"])),
           F("pangsa_paruh_waktu", "Pangsa tenaga kerja paruh waktu", "sdm", "numeric", "", "frac", True, "both", 2,
             ("tk_paruh_waktu", "tk_penuh_waktu"), build=_share(["tk_paruh_waktu"], ["tk_paruh_waktu", "tk_penuh_waktu"]))]

@@ -23,6 +23,7 @@ class Config:
     musim_per_tahun: float = 1.0    # faktor pengali GKP (ton/musim) menjadi ton/tahun
     labor_source: str = "gender_kinship"   # gender_kinship | payment | time | max
     head_rice_as: str = "percent"   # percent (persentase beras kepala) | volume (ton beras kepala)
+    labor_features: str = "share"   # fitur kualifikasi tenaga kerja: share (rasio terhadap total) | count (jumlah orang)
 
     # DEA
     dea_rts: str = "vrs"            # vrs (BCC) | crs (CCR)
@@ -31,7 +32,9 @@ class Config:
     class_high: float = 0.90        # batas "cukup efisien"
     class_mid: float = 0.80         # batas "kurang efisien"
 
-    # XGBoost dan validasi
+    # Model dan validasi
+    model_family: str = "blend"    # blend (XGBoost + Elastic Net) | xgboost | enet
+    cv_repeats: int = 3             # pengulangan validasi silang bersarang
     cv_outer: int = 5
     cv_inner: int = 3
     search_iter: int = 30
@@ -50,6 +53,8 @@ class Config:
     ga_renew_min_age: int = 5          # mesin berumur kurang dari ini tidak disarankan diganti
     ga_bound_lo: float = 5.0           # persentil batas bawah gen numerik
     ga_bound_hi: float = 95.0          # persentil batas atas gen numerik
+    ga_boot: int = 15                  # jumlah model bootstrap untuk ketidakpastian rekomendasi
+    ga_kappa: float = 0.5              # pengali simpangan baku pada batas bawah kenaikan (0 menonaktifkan)
     ga_max_step: float = 0.5           # perubahan numerik maksimum, sebagai pecahan rentang persentil data
     # Genetic Algorithm (kombinasi optimal global, tanpa batas jumlah perubahan)
     ga_global_pop: int = 200
@@ -64,6 +69,8 @@ class Config:
     def quick(self) -> "Config":
         """Versi cepat untuk uji coba: pencarian dan GA diperkecil."""
         self.search_iter = 8
+        self.cv_repeats = 1
+        self.ga_boot = 6
         self.permutations = 10
         self.ga_pop = 40
         self.ga_generations = 25

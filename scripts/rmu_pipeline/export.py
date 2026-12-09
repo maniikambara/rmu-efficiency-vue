@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .model import PARAM_SPACE
+from .model import FAMILY_LABELS, PARAM_SPACE
 from .variables import GROUPS, raw_roles
 
 
@@ -28,7 +28,7 @@ def clean(o, nd: int = 4):
     return o
 
 
-def build_payload(*, cfg, prep, fs, dea, dea_inputs, dea_outputs, cv, perm, final, verdict, ex, gp, per, prio, opt,
+def build_payload(*, cfg, prep, fs, dea, dea_inputs, dea_outputs, cv, perm, final, verdict, advice, ex, gp, per, prio, opt,
                   factor_defs, checks, versions, runtime, generated_at) -> dict:
     ids = prep.d["id"].tolist()
     n = len(ids)
@@ -36,7 +36,7 @@ def build_payload(*, cfg, prep, fs, dea, dea_inputs, dea_outputs, cv, perm, fina
     sc = dea["score"]
     order = ex["order"]
     pred_final = np.clip(final["model"].predict(fs.X), 0, 1)
-    oof = cv["oof"]["xgboost"]
+    oof = cv["oof"][cfg.model_family]
     rmus = []
     for i in range(n):
         s = float(sc[i])
@@ -48,7 +48,7 @@ def build_payload(*, cfg, prep, fs, dea, dea_inputs, dea_outputs, cv, perm, fina
                     "rts": str(dea["rts"][i]), "super": float(dea["super"][i]), "rank": int(dea["rank"][i]), "cls": dea["cls"][i],
                     "bench": int(dea["bench"][i]), "peers": dea["peers"][i]},
             "pred": float(pred_final[i]), "oof": float(oof[i]),
-            "ga": {"base": g["base"], "best": g["best"], "delta": g["delta"], "est": min(1.0, s + g["delta"]), "changes": g["changes"]},
+            "ga": {"base": g["base"], "best": g["best"], "delta": g["delta"], "delta_se": g["delta_se"], "est": min(1.0, s + g["delta"]), "changes": g["changes"]},
         })
     classes = {k: int(sum(c == k for c in dea["cls"])) for k in ("efisien", "cukup", "kurang", "tidak")}
     deltas = np.array([r["delta"] for r in per])
@@ -74,9 +74,11 @@ def build_payload(*, cfg, prep, fs, dea, dea_inputs, dea_outputs, cv, perm, fina
                 "sensitivity": dea["sens"]},
         "rmus": rmus,
         "model": {"n": n, "n_features": len(fs.columns), "n_factors": len(fs.factors), "params": final["params"],
+                  "family": cfg.model_family, "family_label": FAMILY_LABELS[cfg.model_family], "advice": advice,
+                  "enet": None if final["enet"] is None else {"alpha": final["enet"][0], "l1_ratio": final["enet"][1]},
                   "inner_cv_rmse": final["cv_rmse"], "train": final["train"], "verdict": verdict,
                   "target_mean": float(np.mean(sc)),
-                  "cv": {"outer_folds": cfg.cv_outer, "inner_folds": cfg.cv_inner, "search_iter": cfg.search_iter,
+                  "cv": {"outer_folds": cfg.cv_outer, "inner_folds": cfg.cv_inner, "repeats": cv["repeats"], "search_iter": cfg.search_iter,
                          "table": cv["table"], "folds": cv["folds"], "param_space": PARAM_SPACE},
                   "permutation": perm},
         "shap": {"base": ex["base"], "factors": [{**ex["factors"][j], "rank": r + 1} for r, j in enumerate(order)],
@@ -87,7 +89,7 @@ def build_payload(*, cfg, prep, fs, dea, dea_inputs, dea_outputs, cv, perm, fina
                           "max_changes": cfg.ga_max_changes, "change_penalty": cfg.ga_change_penalty,
                           "tournament": cfg.ga_tournament, "crossover": cfg.ga_crossover, "elite": cfg.ga_elite,
                           "renew_min_age": cfg.ga_renew_min_age, "bound_lo": cfg.ga_bound_lo, "bound_hi": cfg.ga_bound_hi,
-                          "max_step": cfg.ga_max_step, "global_pop": cfg.ga_global_pop, "global_generations": cfg.ga_global_generations},
+                          "max_step": cfg.ga_max_step, "kappa": cfg.ga_kappa, "boot": cfg.ga_boot, "global_pop": cfg.ga_global_pop, "global_generations": cfg.ga_global_generations},
                "genes": [{"key": g.key, "label": g.f.label, "group": g.f.group, "kind": g.kind, "direction": g.direction,
                           "cost": int(g.cost)} for g in opt.genes],
                "global": gp, "priority": prio,

@@ -49,7 +49,7 @@ class FeatureSet:
 
 def build_features(d: pd.DataFrame, cfg) -> FeatureSet:
     cols, names, factors, dropped, display = [], [], [], [], []
-    for fd in factor_defs():
+    for fd in factor_defs(cfg.labor_features):
         raw = fd.build(d, cfg)
         fac = Factor(fd.key, fd.label, fd.group, fd.kind, fd.unit, fd.fmt, fd.controllable, fd.direction, fd.cost)
         new = []
@@ -99,3 +99,20 @@ def build_features(d: pd.DataFrame, cfg) -> FeatureSet:
         factors.append(fac)
     X = np.column_stack(cols) if cols else np.empty((len(d), 0))
     return FeatureSet(X=X, columns=names, factors=factors, display=np.column_stack(display), dropped=dropped)
+
+
+def dea_dependence(fs: FeatureSet, dea_df: pd.DataFrame, thr: float = 0.5) -> list:
+    """Faktor yang berkorelasi sangat kuat dengan variabel DEA (indikasi ketergantungan mekanis, misalnya rasio dengan input DEA pada penyebut)."""
+    from scipy.stats import spearmanr
+    dea = {k: dea_df[k].to_numpy(dtype=float) for k in dea_df.columns}
+    out = []
+    for j, f in enumerate(fs.factors):
+        x = fs.display[:, j]
+        ok = np.isfinite(x)
+        if f.kind == "category" or ok.sum() < 10 or np.ptp(x[ok]) == 0:
+            continue
+        rho = {k: spearmanr(x[ok], v[ok])[0] for k, v in dea.items()}
+        k = max(rho, key=lambda t: abs(rho[t]) if np.isfinite(rho[t]) else 0.0)
+        if np.isfinite(rho[k]) and abs(rho[k]) >= thr:
+            out.append({"factor": f.label, "dea": k, "rho": float(rho[k])})
+    return sorted(out, key=lambda r: -abs(r["rho"]))

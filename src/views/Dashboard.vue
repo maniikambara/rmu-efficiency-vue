@@ -13,7 +13,7 @@
       <StatCard label="Jumlah RMU" :value="nf(summary.n)" :sub="`${store.meta.n_features} fitur dari ${store.meta.n_factors} faktor`" />
       <StatCard :label="`Rata-rata skor DEA ${dea.rts.toUpperCase()}`" :value="nf(summary.mean, 3)" :sub="`median ${nf(summary.median, 3)}, terendah ${nf(summary.min, 3)}`" />
       <StatCard label="RMU efisien" :value="nf(summary.n_efficient)" :sub="`${pc(summary.n_efficient / summary.n)} dari seluruh RMU`" />
-      <StatCard label="R² validasi silang" :value="nf(store.cvXgb?.r2, 3)" :sub="`Status model: ${store.verdict.label}`" />
+      <StatCard label="R² validasi silang" :value="nf(store.cvMain?.r2, 3)" :sub="`Status model: ${store.verdict.label}`" />
     </div>
 
     <div class="grid lg:grid-cols-5 gap-4 mb-5">
@@ -135,9 +135,9 @@ const steps = computed(() => {
   return [
     { title: 'Data kuesioner', detail: `${nf(summary.n)} RMU, ${store.meta.n_features} fitur model dari ${store.meta.n_factors} faktor` },
     { title: 'DEA', detail: `${summary.n_efficient} RMU efisien, rata-rata skor ${nf(summary.mean, 3)}` },
-    { title: 'XGBoost', detail: `R² validasi silang ${nf(store.cvXgb?.r2, 3)}, status ${store.verdict.label.toLowerCase()}` },
+    { title: store.modelLabel, detail: `R² validasi silang ${nf(store.cvMain?.r2, 3)}, status ${store.verdict.label.toLowerCase()}` },
     { title: 'SHAP', detail: `Faktor teratas: ${store.factors[0]?.label}` },
-    { title: 'Genetic Algorithm', detail: `${ga.n_with_changes} RMU memiliki rekomendasi, kenaikan prediksi rata-rata ${nf(ga.mean_delta, 3)}` },
+    { title: 'Genetic Algorithm', detail: store.verdict.grade === 'tidak_valid' ? 'Rekomendasi ditahan karena model belum valid' : `${ga.n_with_changes} RMU memiliki rekomendasi, kenaikan prediksi rata-rata ${nf(ga.mean_delta, 3)}` },
   ]
 })
 

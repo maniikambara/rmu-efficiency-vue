@@ -3,7 +3,7 @@
     <div class="mb-5">
       <h1 class="section-title text-xl">Faktor yang Berpengaruh terhadap Efisiensi</h1>
       <p class="section-sub">
-        Analisis SHAP pada model XGBoost. Nilai SHAP menunjukkan seberapa besar tiap faktor menaikkan atau menurunkan prediksi skor efisiensi.
+        Analisis SHAP pada model {{ store.modelLabel }}. Nilai SHAP menunjukkan seberapa besar tiap faktor menaikkan atau menurunkan prediksi skor efisiensi.
         Hubungan ini bersifat asosiasi, bukan sebab akibat.
       </p>
     </div>

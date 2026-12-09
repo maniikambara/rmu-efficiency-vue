@@ -25,8 +25,8 @@ from rmu_pipeline.config import Config                                      # no
 from rmu_pipeline.dea import run_dea, verify_duality                        # noqa: E402
 from rmu_pipeline.explain import explain                                    # noqa: E402
 from rmu_pipeline.export import build_payload, write_json                   # noqa: E402
-from rmu_pipeline.features import build_features                            # noqa: E402
-from rmu_pipeline.model import fit_final, nested_cv, permutation_test, verdict  # noqa: E402
+from rmu_pipeline.features import build_features, dea_dependence          # noqa: E402
+from rmu_pipeline.model import FAMILY_LABELS, advice, bootstrap_models, fit_final, nested_cv, permutation_test, verdict  # noqa: E402
 from rmu_pipeline.optimize import Optimizer, global_profile, priority_table, recommend_all  # noqa: E402
 from rmu_pipeline.variables import DEA_IN_RAW, DEA_OUT_RAW, GROUPS, dea_spec, factor_defs  # noqa: E402
 
@@ -44,7 +44,13 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--labor-source", choices=["gender_kinship", "payment", "time", "max"], default=d.labor_source,
                     help="pengelompokan tenaga kerja yang dijumlahkan menjadi input DEA")
     ap.add_argument("--head-rice", choices=["percent", "volume"], default=d.head_rice_as, help="bentuk output beras kepala")
+    ap.add_argument("--labor-features", choices=["share", "count"], default=d.labor_features,
+                    help="fitur kualifikasi tenaga kerja: share (rasio terhadap total) atau count (jumlah orang)")
     ap.add_argument("--musim", type=float, default=d.musim_per_tahun, help="jumlah musim per tahun untuk mengubah GKP ton/musim menjadi ton/tahun")
+    ap.add_argument("--model", choices=sorted(FAMILY_LABELS), default=d.model_family,
+                    help="keluarga model: blend (XGBoost + Elastic Net), xgboost, atau enet")
+    ap.add_argument("--cv-repeats", type=int, default=None, help="jumlah pengulangan validasi silang bersarang (bawaan 3)")
+    ap.add_argument("--kappa", type=float, default=d.ga_kappa, help="pengali simpangan baku bootstrap pada batas bawah kenaikan GA (0 menonaktifkan)")
     ap.add_argument("--max-changes", type=int, default=d.ga_max_changes, help="batas jumlah perubahan per RMU pada GA")
     ap.add_argument("--permutations", type=int, default=None, help="jumlah permutasi uji validitas (0 untuk melewati)")
     ap.add_argument("--quick", action="store_true", help="mode cepat untuk uji coba (pencarian dan GA diperkecil)")
@@ -62,11 +68,13 @@ def main(argv=None) -> int:
     a = parse_args(argv)
     cfg = Config(input_path=a.input, sheet=a.sheet, output_path=a.output, reference_year=a.ref_year, seed=a.seed,
                  dea_rts=a.rts, dea_orientation=a.orientation, labor_source=a.labor_source, head_rice_as=a.head_rice,
-                 musim_per_tahun=a.musim, ga_max_changes=a.max_changes)
+                 musim_per_tahun=a.musim, ga_max_changes=a.max_changes, model_family=a.model, ga_kappa=a.kappa, labor_features=a.labor_features)
     if a.quick:
         cfg.quick()
     if a.permutations is not None:
         cfg.permutations = a.permutations
+    if a.cv_repeats is not None:
+        cfg.cv_repeats = max(1, a.cv_repeats)
     t0 = time.time()
     log = lambda s: print(s, flush=True)
     checks = []
@@ -88,12 +96,22 @@ def main(argv=None) -> int:
         inputs, outputs = dea_spec(cfg)
         fs = build_features(prep.d, cfg)
         log(f"    {len(fs.factors)} faktor menjadi {len(fs.columns)} kolom fitur; {len(fs.dropped)} faktor dibuang (konstan atau kosong)")
-        used = {u for fd in factor_defs() if fd.key in {f.key for f in fs.factors} for u in fd.uses}
+        used = {u for fd in factor_defs(cfg.labor_features) if fd.key in {f.key for f in fs.factors} for u in fd.uses}
         overlap = sorted(used & (set(DEA_IN_RAW) | set(DEA_OUT_RAW)))
         check("Variabel DEA tidak dipakai ulang sebagai fitur", not overlap, ", ".join(overlap))
 
         log(f"3/7 DEA ({cfg.dea_rts.upper()}, orientasi {cfg.dea_orientation})")
         dea = run_dea(prep.dea, ids, cfg)
+        dep = dea_dependence(fs, prep.dea)
+        labels = {k: l for k, l, _ in inputs + outputs}
+        prep.quality["checks"].append({
+            "key": "dea_dependence", "label": "Fitur berkorelasi kuat dengan variabel DEA (indikasi ketergantungan mekanis)",
+            "severity": "warning" if dep else "ok", "count": len(dep), "total": len(fs.factors),
+            "detail": ("; ".join(f"{r['factor']} dengan {labels[r['dea']]} (rho {r['rho']:+.2f})" for r in dep[:4]) +
+                       ". Tinjau apakah asosiasi ini mekanis, misalnya rasio dengan variabel DEA pada penyebut, sebelum menafsirkan SHAP dan rekomendasi."
+                       if dep else "")})
+        for r in dep:
+            log(f"    peringatan: {r['factor']} berkorelasi {r['rho']:+.2f} dengan {labels[r['dea']]} (variabel DEA)")
         y = dea["score"]
         Xs, Ys = dea["X"] / dea["X"].mean(0), dea["Y"] / dea["Y"].mean(0)
         dual = verify_duality(Xs, Ys, dea["crs"])
@@ -103,17 +121,21 @@ def main(argv=None) -> int:
         check("Minimal satu RMU efisien", n_eff >= 1)
         check("Skor CRS cocok dengan bentuk pengali (dualitas)", dual < 1e-6, f"selisih maksimum {dual:.1e}")
 
-        log("4/7 XGBoost: validasi silang bersarang, pembanding, uji permutasi, dan model akhir")
+        log(f"4/7 Model {FAMILY_LABELS[cfg.model_family]}: validasi silang bersarang berulang, pembanding, uji permutasi, dan model akhir")
         cv = nested_cv(fs.X, y, prep.groups, cfg)
-        t = cv["table"][0]
-        log(f"    CV bersarang: R2 {t['r2']:.3f}, RMSE {t['rmse']:.4f}, Spearman {t['spearman']:.3f}")
+        t = next(r for r in cv["table"] if r["selected"])
+        log(f"    CV bersarang ({cv['repeats']} pengulangan): R2 {t['r2']:.3f}, RMSE {t['rmse']:.4f}, Spearman {t['spearman']:.3f}")
+        for r in cv["table"]:
+            log(f"      {r['label']:34s} R2 {r['r2']:7.3f}  RMSE {r['rmse']:.4f}")
         perm = permutation_test(fs.X, y, prep.groups, cfg) if cfg.permutations > 0 else None
         if perm:
             log(f"    uji permutasi: p = {perm['p_value']:.3f} dari {perm['n_perm']} permutasi")
         mdl, params, cv_rmse, train = fit_final(fs.X, y, prep.groups, cfg)
-        vd = verdict(t["r2"], perm["p_value"] if perm else float("nan"))
-        log(f"    status validitas model: {vd['label']}")
-        final = {"model": mdl, "params": params, "cv_rmse": cv_rmse, "train": train}
+        boot = bootstrap_models(mdl, params, fs.X, y, prep.groups, cfg)
+        vd = verdict(t["r2"], perm["p_value"] if perm else float("nan"), perm["n_perm"] if perm else 0)
+        saran = advice(cv["table"], cfg.model_family)
+        log(f"    status validitas model: {vd['label']}" + (f"\n    saran: {saran}" if saran else ""))
+        final = {"model": mdl, "params": params, "cv_rmse": cv_rmse, "train": train, "enet": mdl.enet_params()}
 
         log("5/7 SHAP: faktor yang berpengaruh terhadap efisiensi")
         ex = explain(mdl, fs, cv["fold_models"], GROUPS)
@@ -122,7 +144,7 @@ def main(argv=None) -> int:
         check("Aditivitas SHAP (jumlah kontribusi sama dengan prediksi)", ex["additivity_error"] < 1e-4, f"selisih maksimum {ex['additivity_error']:.1e}")
 
         log("6/7 Genetic Algorithm: rekomendasi per RMU dan kombinasi optimal global")
-        opt = Optimizer(mdl, fs, cfg)
+        opt = Optimizer(mdl, fs, cfg, boot)
         per = recommend_all(opt, ex["phi"], ex["rank_of"], cfg, log)
         gp = global_profile(opt, cfg, ex["rank_of"])
         prio = priority_table(opt, per, len(per), ex["rank_of"])
@@ -135,7 +157,7 @@ def main(argv=None) -> int:
         for mod in ("pandas", "scipy", "sklearn", "xgboost"):
             versions[mod] = __import__(mod).__version__
         payload = build_payload(cfg=cfg, prep=prep, fs=fs, dea=dea, dea_inputs=inputs, dea_outputs=outputs, cv=cv, perm=perm,
-                                final=final, verdict=vd, ex=ex, gp=gp, per=per, prio=prio, opt=opt, factor_defs=factor_defs(),
+                                final=final, verdict=vd, advice=saran, ex=ex, gp=gp, per=per, prio=prio, opt=opt, factor_defs=factor_defs(cfg.labor_features),
                                 checks=checks, versions=versions, runtime=time.time() - t0,
                                 generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
         size = write_json(payload, cfg.output_path)

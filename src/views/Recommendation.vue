@@ -3,23 +3,36 @@
     <div class="mb-5">
       <h1 class="section-title text-xl">Rekomendasi Kombinasi Parameter (Genetic Algorithm)</h1>
       <p class="section-sub">
-        GA mencari kombinasi faktor yang dapat diubah dengan prediksi efisiensi tertinggi menurut model XGBoost.
+        GA mencari kombinasi faktor yang dapat diubah dengan prediksi efisiensi tertinggi menurut model {{ store.modelLabel }}.
         Faktor konteks (misalnya umur RMU dan luas lahan) tidak diubah.
       </p>
     </div>
 
     <ValidityBanner />
 
-    <div class="flex flex-wrap gap-1.5 mb-4">
+    <div v-if="gated && !showAnyway" class="card text-center py-10">
+      <h2 class="section-title">Rekomendasi ditahan</h2>
+      <p class="section-sub max-w-xl mx-auto">
+        Model belum lolos validasi, sehingga rekomendasi GA yang dihasilkannya sebagian besar mencerminkan pola kebetulan pada data dan tidak ditampilkan secara bawaan.
+        Perbaiki data atau tambah jumlah RMU, lalu jalankan ulang pipeline.
+      </p>
+      <div class="flex flex-wrap justify-center gap-2">
+        <router-link to="/validation" class="btn-secondary">Lihat validasi model</router-link>
+        <button class="btn-primary" @click="showAnyway = true">Tampilkan sebagai ilustrasi</button>
+      </div>
+    </div>
+    <p v-else-if="gated" class="text-xs text-amber-700 mb-3">Ilustrasi: hasil di bawah berasal dari model yang belum valid dan tidak boleh dijadikan dasar keputusan.</p>
+
+    <div v-if="visible" class="flex flex-wrap gap-1.5 mb-4">
       <button v-for="t in tabs" :key="t.id" @click="tab = t.id" :class="['tab-btn', tab === t.id ? 'tab-active' : 'tab-inactive']">{{ t.label }}</button>
     </div>
 
     <!-- Global -->
-    <div v-if="tab === 'global'">
+    <div v-if="visible && tab === 'global'">
       <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
         <StatCard label="Prediksi RMU prototipe" :value="nf(gl.base_pred, 3)" sub="median dan modus seluruh RMU" />
         <StatCard label="Prediksi kombinasi optimal" :value="nf(gl.best_pred, 3)" :sub="`${nf(gl.evals)} evaluasi model`" />
-        <StatCard label="Kenaikan prediksi" :value="diff(gl.delta)" sub="poin skor efisiensi" />
+        <StatCard label="Kenaikan prediksi" :value="diff(gl.delta)" :sub="`poin skor, galat baku bootstrap ${nf(gl.delta_se, 3)}`" />
         <StatCard label="Faktor yang diubah" :value="`${gl.n_changes} dari ${ga.genes.length}`" sub="faktor yang dapat diubah" />
       </div>
 
@@ -45,7 +58,7 @@
         <div class="card lg:col-span-2 text-sm text-gray-600 space-y-2">
           <h2 class="section-title">Cara Membaca</h2>
           <p>RMU prototipe memakai median untuk faktor numerik dan modus untuk faktor biner dan kategorik dari seluruh RMU. Faktor konteks tetap pada nilai prototipe.</p>
-          <p>Fitness GA adalah prediksi efisiensi (maksimum 1) dikurangi penalti {{ nf(ga.params.change_penalty, 3) }} per satuan biaya perubahan, sehingga hanya perubahan yang bermanfaat bersih yang dipertahankan.</p>
+          <p>Fitness GA adalah prediksi efisiensi (maksimum 1) dikurangi penalti {{ nf(ga.params.change_penalty, 3) }} per satuan biaya perubahan. Perubahan dipangkas bila kenaikannya, dikurangi {{ nf(ga.params.kappa, 1) }} kali galat baku dari {{ ga.params.boot }} model bootstrap, tidak melampaui penalti itu.</p>
           <p>Nilai numerik dibatasi pada persentil {{ ga.params.bound_lo }} sampai {{ ga.params.bound_hi }} data agar model tidak diminta memprediksi di luar pengalamannya.</p>
           <p>Populasi {{ ga.params.global_pop }}, hingga {{ ga.params.global_generations }} generasi, berhenti dini bila tidak membaik.</p>
         </div>
@@ -53,13 +66,14 @@
     </div>
 
     <!-- Per RMU -->
-    <div v-if="tab === 'rmu'">
+    <div v-if="visible && tab === 'rmu'">
       <div class="card mb-4">
         <div class="grid sm:grid-cols-3 gap-3 items-end">
           <RmuSelect :model-value="store.selectedId" @update:model-value="store.select" />
           <p class="sm:col-span-2 text-xs text-gray-500">
             Maksimum {{ ga.params.max_changes }} perubahan per RMU. Mesin berumur kurang dari {{ ga.params.renew_min_age }} tahun tidak disarankan diganti.
             Nilai numerik hanya digeser hingga {{ pc(ga.params.max_step, 0) }} dari rentang data.
+            Perubahan dipertahankan bila kenaikannya dikurangi {{ nf(ga.params.kappa, 1) }} kali galat baku dari {{ ga.params.boot }} model bootstrap masih melampaui penalti biaya.
           </p>
         </div>
       </div>
@@ -67,7 +81,7 @@
       <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
         <StatCard label="Skor DEA aktual" :value="nf(rmu.dea.score, 3)" :sub="`peringkat ${rmu.dea.rank}`" />
         <StatCard label="Prediksi model saat ini" :value="nf(rmu.ga.base, 3)" sub="sebelum perubahan" />
-        <StatCard label="Prediksi setelah rekomendasi" :value="nf(rmu.ga.best, 3)" :sub="`${diff(rmu.ga.delta)} poin`" />
+        <StatCard label="Prediksi setelah rekomendasi" :value="nf(rmu.ga.best, 3)" :sub="`${diff(rmu.ga.delta)} poin, galat baku ${nf(rmu.ga.delta_se, 3)}`" />
         <StatCard label="Estimasi skor baru" :value="nf(rmu.ga.est, 3)" sub="skor aktual ditambah selisih prediksi, maksimum 1" />
       </div>
 
@@ -91,7 +105,7 @@
                   </td>
                   <td class="whitespace-nowrap text-gray-500">{{ c.from }}</td>
                   <td class="whitespace-nowrap font-medium text-teal-700">{{ c.to }}</td>
-                  <td class="text-right tabular-nums">{{ diff(c.gain, 4) }}</td>
+                  <td class="text-right tabular-nums">{{ diff(c.gain, 4) }}<span v-if="c.se !== null && c.se !== undefined" class="block text-xs text-gray-400">± {{ nf(c.se, 4) }}</span></td>
                   <td>{{ COST_LABEL[c.cost] }}</td>
                   <td :class="['text-right tabular-nums', (c.shap ?? 0) >= 0 ? 'text-teal-700' : 'text-red-700']">{{ c.shap === null ? '-' : diff(c.shap, 4) }}</td>
                 </tr>
@@ -99,7 +113,7 @@
             </table>
           </div>
           <p class="text-xs text-gray-400 mt-3">
-            Kenaikan adalah selisih prediksi saat perubahan itu dicabut dari kombinasi. SHAP kini negatif berarti kondisi RMU pada faktor tersebut sedang menurunkan prediksi.
+            Kenaikan adalah selisih prediksi saat perubahan itu dicabut dari kombinasi; angka di bawahnya adalah galat baku antar model bootstrap. SHAP kini negatif berarti kondisi RMU pada faktor tersebut sedang menurunkan prediksi.
           </p>
         </div>
         <div class="card lg:col-span-2">
@@ -123,7 +137,7 @@
     </div>
 
     <!-- Prioritas -->
-    <div v-if="tab === 'priority'">
+    <div v-if="visible && tab === 'priority'">
       <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
         <StatCard label="RMU dengan rekomendasi" :value="nf(ga.summary.n_with_changes)" :sub="`dari ${nf(store.rmus.length)} RMU`" />
         <StatCard label="Rata-rata perubahan" :value="nf(ga.summary.mean_changes, 2)" sub="faktor per RMU" />
@@ -164,6 +178,9 @@ const store = useDataStore()
 const ga = store.raw.ga
 const gl = ga.global
 const tab = ref('global')
+const gated = computed(() => store.verdict.grade === 'tidak_valid')
+const showAnyway = ref(false)
+const visible = computed(() => !gated.value || showAnyway.value)
 const tabs = [
   { id: 'global', label: 'Kombinasi Optimal Global' },
   { id: 'rmu', label: 'Per RMU' },
@@ -179,7 +196,7 @@ const globalCols = [
   { key: 'from', label: 'RMU prototipe' },
   { key: 'to', label: 'Rekomendasi', cellClass: 'font-medium text-teal-700 whitespace-nowrap' },
   { key: 'changed', label: 'Tindakan', sortable: false },
-  { key: 'gain', label: 'Kenaikan', align: 'right', format: (v) => (v === null || v === undefined ? '-' : diff(v, 4)) },
+  { key: 'gain', label: 'Kenaikan', align: 'right', format: (v, row) => (v === null || v === undefined ? '-' : `${diff(v, 4)}${row.se != null ? ` ± ${nf(row.se, 4)}` : ''}`) },
   { key: 'share_now', label: 'RMU sudah setara', align: 'right', format: (v) => (v === null || v === undefined ? '-' : pc(v, 0)) },
   { key: 'rank', label: 'Peringkat SHAP', align: 'right' },
 ]
@@ -217,12 +234,12 @@ const allCols = [
 function exportCsv() {
   const flat = []
   for (const r of store.rmus) {
-    if (!r.ga.changes.length) flat.push({ id: r.id, rank: r.dea.rank, factor: '', from: '', to: '', gain: '', cost: '' })
-    for (const c of r.ga.changes) flat.push({ id: r.id, rank: r.dea.rank, factor: c.label, from: c.from, to: c.to, gain: c.gain, cost: COST_LABEL[c.cost] })
+    if (!r.ga.changes.length) flat.push({ id: r.id, rank: r.dea.rank, factor: '', from: '', to: '', gain: '', se: '', cost: '' })
+    for (const c of r.ga.changes) flat.push({ id: r.id, rank: r.dea.rank, factor: c.label, from: c.from, to: c.to, gain: c.gain, se: c.se ?? '', cost: COST_LABEL[c.cost] })
   }
   downloadCsv('rekomendasi_ga_rmu.csv', [
     { label: 'ID_RMU', key: 'id' }, { label: 'Peringkat_DEA', key: 'rank' }, { label: 'Faktor', key: 'factor' },
-    { label: 'Saat_ini', key: 'from' }, { label: 'Disarankan', key: 'to' }, { label: 'Kenaikan_prediksi', key: 'gain' }, { label: 'Biaya', key: 'cost' },
+    { label: 'Saat_ini', key: 'from' }, { label: 'Disarankan', key: 'to' }, { label: 'Kenaikan_prediksi', key: 'gain' }, { label: 'Galat_baku_bootstrap', key: 'se' }, { label: 'Biaya', key: 'cost' },
   ], flat)
 }
 

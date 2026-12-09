@@ -130,8 +130,9 @@ def prototype(fs):
 
 
 class Optimizer:
-    def __init__(self, model, fs, cfg):
+    def __init__(self, model, fs, cfg, boot=None):
         self.model, self.fs, self.cfg = model, fs, cfg
+        self.boot = list(boot or [])      # model bootstrap untuk mengukur ketidakpastian kenaikan prediksi
         self.genes = [Gene(f, j) for j, f in enumerate([f for f in fs.factors if f.controllable]) if f.kind != "numeric" or np.isfinite(f.lo)]
         self.costs = np.array([g.cost for g in self.genes], dtype=float)
         self.rule = self._make_rule()
@@ -203,7 +204,7 @@ class Optimizer:
         base_viol = bool(self.rule(x0[None, :])[0]) if self.rule else False
         base_pred = float(self.predict(x0[None, :])[0])
         act = np.where(active)[0]
-        out = {"base": base, "base_pred": base_pred, "best": base.copy(), "best_pred": base_pred, "gain": {}, "history": None, "evals": 1}
+        out = {"base": base, "base_pred": base_pred, "best": base.copy(), "best_pred": base_pred, "gain": {}, "se": {}, "delta_se": 0.0, "history": None, "evals": 1}
         if len(act) == 0:
             return out
         K = max(1, min(K, len(act)))
@@ -305,7 +306,9 @@ class Optimizer:
                     C[sel, j] = self._mutate(genes[j], C[sel, j], lo[j], hi[j], rng, ignore_dir)
             P = np.vstack([elite, repair(C)])
 
-        # pangkas: buang perubahan yang manfaat bersihnya tidak positif
+        # pangkas: buang perubahan yang manfaat bersihnya tidak positif; bila model bootstrap tersedia,
+        # manfaat dinilai dari batas bawah (rata-rata dikurangi kappa kali simpangan baku antar model)
+        boot, kappa = self.boot, cfg.ga_kappa
         g = best_g.copy()
         while True:
             idx = np.where(changed_of(g[None, :])[0])[0]
@@ -314,10 +317,19 @@ class Optimizer:
             cand = np.repeat(g[None, :], len(idx), axis=0)
             for r, j in enumerate(idx):
                 cand[r, j] = base[j]
-            fc, _ = evaluate(cand)
-            f0, _ = evaluate(g[None, :])
-            r = int(np.argmax(fc))
-            if fc[r] >= f0[0] - 1e-12:
+            if boot:
+                Xb = self.decode(np.vstack([g[None, :], cand]), x0)
+                P = np.array([np.clip(m.predict(Xb), 0.0, 1.0) for m in boot])
+                gains = P[:, [0]] - P[:, 1:]
+                net = gains.mean(axis=0) - kappa * gains.std(axis=0) - lam * self.costs[idx]
+                if self.rule is not None and not base_viol:
+                    net = np.where(self.rule(Xb[1:]), np.inf, net)
+            else:
+                fc, _ = evaluate(cand)
+                f0, _ = evaluate(g[None, :])
+                net = f0[0] - fc
+            r = int(np.argmin(net))
+            if net[r] <= 1e-12:
                 g = cand[r]
             else:
                 break
@@ -330,6 +342,12 @@ class Optimizer:
                 cand[r, j] = base[j]
             _, pc = evaluate(cand)
             out["gain"] = {int(j): float(out["best_pred"] - pc[r]) for r, j in enumerate(idx)}
+            if boot:
+                Xb = self.decode(np.vstack([g[None, :], base[None, :], cand]), x0)
+                P = np.array([np.clip(m.predict(Xb), 0.0, 1.0) for m in boot])
+                gains = P[:, [0]] - P[:, 2:]
+                out["se"] = {int(j): float(gains[:, r].std()) for r, j in enumerate(idx)}
+                out["delta_se"] = float((P[:, 0] - P[:, 1]).std())
         out["history"] = hist if history else None
         return out
 
@@ -340,7 +358,7 @@ class Optimizer:
             f = g.f
             fi = self.fs.factor_index[g.key]
             rows.append({"key": g.key, "label": f.label, "group": f.group, "from": describe(g, x0, res["base"][j], "from"),
-                         "to": describe(g, x0, res["best"][j], "to"), "gain": gain, "cost": int(g.cost),
+                         "to": describe(g, x0, res["best"][j], "to"), "gain": gain, "se": res["se"].get(j), "cost": int(g.cost),
                          "shap": None if phi_row is None else float(phi_row[fi]), "rank": rank_of.get(g.key)})
         return rows
 
@@ -352,7 +370,7 @@ def recommend_all(opt, phi, rank_of, cfg, log=print):
         x0 = opt.fs.X[i]
         rng = np.random.default_rng(cfg.seed + 1000 + i)
         res = opt.run(x0, cfg.ga_max_changes, cfg.ga_pop, cfg.ga_generations, cfg.ga_patience, rng)
-        results.append({"base": res["base_pred"], "best": res["best_pred"], "delta": res["best_pred"] - res["base_pred"],
+        results.append({"base": res["base_pred"], "best": res["best_pred"], "delta": res["best_pred"] - res["base_pred"], "delta_se": res["delta_se"],
                         "changes": opt.changes(res, x0, phi[i], rank_of)})
         if (i + 1) % 25 == 0 or i + 1 == n:
             log(f"    GA per RMU: {i + 1}/{n}")
@@ -392,10 +410,10 @@ def global_profile(opt, cfg, rank_of):
             from_t = describe(g, x0, res["base"][j], "from")
             to_t = describe(g, x0, to_v, "to") if changed else from_t
         prof.append({"key": g.key, "label": f.label, "group": f.group, "kind": g.kind, "cost": int(g.cost), "from": from_t, "to": to_t,
-                     "changed": changed, "gain": res["gain"].get(j), "rank": rank_of.get(g.key), "share_now": now})
+                     "changed": changed, "gain": res["gain"].get(j), "se": res["se"].get(j), "rank": rank_of.get(g.key), "share_now": now})
     prof.sort(key=lambda r: (not r["changed"], -(r["gain"] or 0.0), r["rank"] or 999))
     return {"base_pred": res["base_pred"], "best_pred": res["best_pred"], "delta": res["best_pred"] - res["base_pred"],
-            "n_changes": len(res["gain"]), "history": res["history"], "profile": prof, "evals": res["evals"]}
+            "delta_se": res["delta_se"], "n_changes": len(res["gain"]), "history": res["history"], "profile": prof, "evals": res["evals"]}
 
 
 def priority_table(opt, results, n, rank_of):
